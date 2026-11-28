@@ -710,8 +710,15 @@ const XLSX_HEADER_MAP = {
   "nicho": "niche",
   "nome": "name",
   "empresa": "name",
+  "loja": "name",
+  "nome da loja": "name",
+  "nome loja": "name",
+  "nome da empresa": "name",
   "telefone": "phone",
+  "fone": "phone",
   "celular": "phone",
+  "whatsapp": "phone",
+  "celular/whatsapp": "phone",
   "email": "email",
   "e-mail": "email",
   "website": "website",
@@ -729,11 +736,25 @@ const XLSX_HEADER_MAP = {
   "reviews": "reviewCount",
 };
 
+// Quando duas colunas caem no mesmo campo (ex.: "Nome" e "Loja", "Telefone" e
+// "Celular"), uma célula vazia nunca apaga a outra; se as duas estiverem
+// preenchidas, vale a de maior prioridade (Loja para o nome; Celular/WhatsApp
+// para o telefone, que é o que serve para mandar mensagem).
+const XLSX_HEADER_PRIORITY = {
+  "loja": 2, "nome da loja": 2, "nome loja": 2,
+  "celular": 2, "whatsapp": 2, "celular/whatsapp": 2,
+};
+
 function mapXlsxRow(rawRow) {
   const lead = {};
+  const prio = {};
   for (const [header, value] of Object.entries(rawRow)) {
-    const field = XLSX_HEADER_MAP[normalizeString(header).trim()];
-    if (field) lead[field] = value;
+    const key = normalizeString(header).trim();
+    const field = XLSX_HEADER_MAP[key];
+    if (!field) continue;
+    const filled = String(value ?? "").trim() !== "";
+    const p = filled ? (XLSX_HEADER_PRIORITY[key] || 1) : 0;
+    if (!(field in lead) || p > prio[field]) { lead[field] = value; prio[field] = p; }
   }
   return lead;
 }
