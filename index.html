@@ -483,6 +483,18 @@
           </div>
           <div id="admin-max-leads-msg" class="validation-msg"></div>
         </div>
+
+        <div class="admin-card">
+          <p><strong>Trava diária do Google</strong></p>
+          <p class="muted small">Limita as páginas do Google por dia, somando todos os usuários. 30 por dia ≈ 900 por mês, dentro das 1.000 grátis do Google.</p>
+          <div class="flex-row">
+            <label class="flex-row" style="flex:0 0 auto;"><input type="checkbox" id="admin-google-limit-enabled" checked style="flex:0 0 auto; min-width:0;"> Ligada</label>
+            <input type="number" id="admin-google-limit" placeholder="30" min="1" max="5000">
+            <button id="btn-admin-save-google-limit" class="btn-primary">Salvar trava</button>
+          </div>
+          <p class="muted small" id="admin-google-limit-today"></p>
+          <div id="admin-google-limit-msg" class="validation-msg"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -627,6 +639,6 @@
 <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
 <script src="firebase-config.js"></script>
-<script src="script.js?v=20261128b"></script>
+<script src="script.js?v=20261128c"></script>
 </body>
 </html>

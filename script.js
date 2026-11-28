@@ -525,6 +525,17 @@ async function handleSearchSubmit(e) {
     return;
   }
 
+  // Trava diária do Google (ligada por padrão; o admin pode mudar ou desligar).
+  const trava = await checkGoogleDailyLimit();
+  if (trava.blocked) {
+    resultsPanel.classList.add("hidden");
+    apiStatusBox.className = "info-box error";
+    apiStatusBox.innerHTML = `<i class="fa-solid fa-lock"></i> Trava diária do Google atingida: ${trava.used} de ${trava.limit} página(s) usadas hoje. A busca volta amanhã — ou um administrador pode aumentar ou desligar a trava em Configurações.`;
+    apiStatusBox.classList.remove("hidden");
+    setButtonLoading(btn, false);
+    return;
+  }
+
   searchResultsBody.innerHTML = `
     <tr class="skeleton-row"><td colspan="5"><div class="skeleton-bar"></div></td></tr>
     <tr class="skeleton-row"><td colspan="5"><div class="skeleton-bar"></div></td></tr>
@@ -532,6 +543,7 @@ async function handleSearchSubmit(e) {
 
   try {
     const { leads, debug } = await searchLeadsViaProxy(niche, city, state, neighborhood, limit);
+    if (debug && debug.provider === "google" && debug.pagesQueried > 0) addGoogleDailyPages(debug.pagesQueried);
     currentSearchLeads = leads;
     searchIsMock = false;
     renderSearchResults(leads);
@@ -585,6 +597,81 @@ async function handleSearchSubmit(e) {
     }
   } finally {
     setButtonLoading(btn, false);
+  }
+}
+
+// ============================== TRAVA DIÁRIA DO GOOGLE ==============================
+// Conta as páginas do Google Places de TODOS os usuários por dia (horário de
+// Brasília) em usageDaily/{AAAA-MM-DD}. Ligada por padrão com 30 páginas/dia
+// (≈ 900/mês, abaixo das 1.000 grátis por mês do Google). Config em config/global:
+// googleDailyLimitEnabled (ausente = ligada) e googleDailyPageLimit (ausente = 30).
+const GOOGLE_DAILY_DEFAULT = 30;
+
+function todayKeyBR() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }); // AAAA-MM-DD
+}
+function googleLimitConfig() {
+  return {
+    enabled: globalConfig.googleDailyLimitEnabled !== false,
+    limit: Number(globalConfig.googleDailyPageLimit) > 0 ? Number(globalConfig.googleDailyPageLimit) : GOOGLE_DAILY_DEFAULT,
+  };
+}
+async function getGoogleDailyUsed() {
+  const snap = await db.collection("usageDaily").doc(todayKeyBR()).get();
+  return snap.exists ? (snap.data().googlePages || 0) : 0;
+}
+async function checkGoogleDailyLimit() {
+  const { enabled, limit } = googleLimitConfig();
+  if (!enabled) return { blocked: false };
+  try {
+    const used = await getGoogleDailyUsed();
+    return { blocked: used >= limit, used, limit };
+  } catch (err) {
+    console.warn("Não foi possível ler o uso diário do Google:", err);
+    return { blocked: false };
+  }
+}
+async function addGoogleDailyPages(n) {
+  try {
+    await db.collection("usageDaily").doc(todayKeyBR()).set(
+      { googlePages: firebase.firestore.FieldValue.increment(Math.min(3, n)) }, { merge: true });
+  } catch (err) {
+    console.warn("Não foi possível somar o uso diário do Google:", err);
+  }
+}
+async function renderAdminGoogleLimit() {
+  const { enabled, limit } = googleLimitConfig();
+  $("admin-google-limit-enabled").checked = enabled;
+  $("admin-google-limit").value = limit;
+  try {
+    const used = await getGoogleDailyUsed();
+    $("admin-google-limit-today").textContent = `Hoje: ${used} página(s) do Google usadas (cada página traz até 20 empresas).`;
+  } catch { $("admin-google-limit-today").textContent = ""; }
+}
+async function handleAdminSaveGoogleLimit() {
+  const enabled = $("admin-google-limit-enabled").checked;
+  const value = parseInt($("admin-google-limit").value, 10);
+  if (enabled && (!Number.isFinite(value) || value < 1 || value > 5000)) {
+    setValidationMsg($("admin-google-limit-msg"), "Informe de 1 a 5000 páginas por dia.", "error");
+    return;
+  }
+  const btn = $("btn-admin-save-google-limit");
+  btn.disabled = true;
+  try {
+    const data = { googleDailyLimitEnabled: enabled };
+    if (Number.isFinite(value) && value >= 1) data.googleDailyPageLimit = value;
+    await db.collection("config").doc("global").set(data, { merge: true });
+    writeAuditLog({
+      action: "admin_update_config", performedByEmail: currentUserProfile.email,
+      targetUid: null, targetEmail: null, amount: enabled ? value : 0, balanceAfter: null,
+      details: { field: "googleDailyLimit", enabled },
+    });
+    setValidationMsg($("admin-google-limit-msg"),
+      enabled ? `Trava ligada: ${value} página(s) por dia.` : "Trava DESLIGADA: a busca no Google não tem limite diário.", "success");
+  } catch (err) {
+    setValidationMsg($("admin-google-limit-msg"), translateFirebaseError(err), "error");
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -2327,7 +2414,12 @@ async function deduplicateLeadsByPhone() {
     e.target.value = ""; // permite reimportar o mesmo arquivo depois, se preciso
   });
 
-  $("btn-config").addEventListener("click", () => { $("user-dropdown").classList.add("hidden"); openModal($("config-modal")); });
+  $("btn-config").addEventListener("click", () => {
+    $("user-dropdown").classList.add("hidden");
+    openModal($("config-modal"));
+    if (currentUserProfile?.isAdmin) renderAdminGoogleLimit();
+  });
+  $("btn-admin-save-google-limit").addEventListener("click", handleAdminSaveGoogleLimit);
   $("new-template-images").addEventListener("change", renderNewTemplateImagesPreview);
   $("btn-save-template").addEventListener("click", async () => {
     const btn = $("btn-save-template");
