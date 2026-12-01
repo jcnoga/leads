@@ -1554,7 +1554,8 @@ function openMessageModalFor(lead, savedLeadId) {
     const tpl = templates[Number(select.value)];
     if (!tpl) return "";
     return tpl.content
-      .replace(/{empresa}/g, lead.name || "")
+      .replace(/{empresa}|{nome}/gi, lead.name || "")
+      .replace(/\[nome d[ao] (?:locadora|empresa|loja)\]/gi, lead.name || "")
       .replace(/{nicho}/g, lead.niche || "")
       .replace(/{cidade}/g, lead.city || (lead.address || "").split(",")[0] || "")
       .replace(/{bairro}/g, lead.neighborhood || "");
@@ -1802,7 +1803,7 @@ function renderTemplatesList() {
       <div class="tpl-edit">
         <label class="tpl-edit-label">Título</label>
         <input type="text" data-edit-name value="${escapeHtml(name)}" class="template-name-input">
-        <label class="tpl-edit-label">Texto <span class="muted small">— variáveis: {empresa}, {nicho}, {cidade}, {bairro}</span></label>
+        <label class="tpl-edit-label">Texto <span class="muted small">— variáveis: {nome} ou {empresa}, {nicho}, {cidade}, {bairro}</span></label>
         <textarea data-edit-content rows="7">${escapeHtml(content)}</textarea>
         <label class="tpl-edit-label">Imagens <span class="muted small">— até ${MAX_TEMPLATE_IMAGES}; o × remove na hora</span></label>
         ${thumbs}
