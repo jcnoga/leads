@@ -475,12 +475,87 @@ function generateMockLeadsClient(niche, city, state, neighborhood, limit) {
   return leads;
 }
 
+// ============================== FONTE DA BUSCA (Google ou Serper) ==============================
+// Guardado só neste navegador (localStorage). A chave do Serper nunca vai ao
+// Firestore nem ao console; é enviada apenas ao nosso Worker, que a repassa à Serper.
+const SEARCH_SOURCE_KEY = "lsp_search_source";
+const SERPER_KEY_STORE = "lsp_serper_key";
+function getSearchSource() {
+  try { return localStorage.getItem(SEARCH_SOURCE_KEY) === "serper" ? "serper" : "google"; } catch { return "google"; }
+}
+function getSerperKey() {
+  try { return localStorage.getItem(SERPER_KEY_STORE) || ""; } catch { return ""; }
+}
+function renderSearchSourceConfig() {
+  const src = getSearchSource();
+  $("search-source-google").checked = src === "google";
+  $("search-source-serper").checked = src === "serper";
+  $("serper-key-box").style.display = src === "serper" ? "" : "none";
+  $("serper-key-input").value = getSerperKey();
+  $("serper-key-input").type = "password";
+  setValidationMsg($("serper-key-msg"), getSerperKey() ? "Chave guardada neste computador." : "", getSerperKey() ? "success" : null);
+}
+function handleSearchSourceChange(e) {
+  const src = e.target.value === "serper" ? "serper" : "google";
+  try { localStorage.setItem(SEARCH_SOURCE_KEY, src); } catch {}
+  renderSearchSourceConfig();
+  showToast(src === "serper" ? "Fonte da busca: Serper." : "Fonte da busca: Google.", "success");
+}
+function handleSerperKeySave() {
+  const key = $("serper-key-input").value.trim();
+  if (!key) { setValidationMsg($("serper-key-msg"), "Cole a chave antes de salvar.", "error"); return; }
+  try { localStorage.setItem(SERPER_KEY_STORE, key); } catch {}
+  setValidationMsg($("serper-key-msg"), "Chave salva neste computador.", "success");
+}
+function handleSerperKeyClear() {
+  try { localStorage.removeItem(SERPER_KEY_STORE); } catch {}
+  $("serper-key-input").value = "";
+  setValidationMsg($("serper-key-msg"), "Chave apagada deste computador.", "success");
+}
+async function handleSerperKeyTest() {
+  const key = $("serper-key-input").value.trim();
+  if (!key) { setValidationMsg($("serper-key-msg"), "Cole a chave para testar.", "error"); return; }
+  const btn = $("btn-serper-key-test");
+  btn.disabled = true;
+  setValidationMsg($("serper-key-msg"), "Testando...", null);
+  try {
+    const idToken = await currentUser.getIdToken();
+    const resp = await fetch(LEAD_SEARCH_PROXY_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
+      body: JSON.stringify({ test: true, provider: "serper", serperKey: key, niche: "salão de beleza", city: "Uberaba", limit: 1 }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.ok) {
+      try { localStorage.setItem(SERPER_KEY_STORE, key); } catch {}
+      setValidationMsg($("serper-key-msg"), `✅ Chave funcionando (veio ${data.count} empresa(s) no teste). Chave salva.`, "success");
+    } else {
+      setValidationMsg($("serper-key-msg"), `❌ ${data.message || "A chave não funcionou."}`, "error");
+    }
+  } catch (err) {
+    setValidationMsg($("serper-key-msg"), "❌ Não foi possível testar agora. Verifique a internet.", "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function searchLeadsViaProxy(niche, city, state, neighborhood, limit) {
   const idToken = await currentUser.getIdToken();
+  const provider = getSearchSource();
+  const payload = { niche, city, state, neighborhood, limit, provider };
+  if (provider === "serper") {
+    const serperKey = getSerperKey();
+    if (!serperKey) {
+      const err = new Error("Fonte Serper escolhida, mas falta a chave. Abra Configurações → Fonte da busca e cole a chave do Serper.");
+      err.code = "no-serper-key";
+      throw err;
+    }
+    payload.serperKey = serperKey;
+  }
   const resp = await fetch(LEAD_SEARCH_PROXY_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
-    body: JSON.stringify({ niche, city, state, neighborhood, limit }),
+    body: JSON.stringify(payload),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
@@ -526,7 +601,8 @@ async function handleSearchSubmit(e) {
   }
 
   // Trava diária do Google (ligada por padrão; o admin pode mudar ou desligar).
-  const trava = await checkGoogleDailyLimit();
+  // Só vale quando a fonte escolhida é o Google.
+  const trava = getSearchSource() === "google" ? await checkGoogleDailyLimit() : { blocked: false };
   if (trava.blocked) {
     resultsPanel.classList.add("hidden");
     apiStatusBox.className = "info-box error";
@@ -2419,6 +2495,15 @@ async function deduplicateLeadsByPhone() {
     $("user-dropdown").classList.add("hidden");
     openModal($("config-modal"));
     if (currentUserProfile?.isAdmin) renderAdminGoogleLimit();
+    renderSearchSourceConfig();
+  });
+  document.querySelectorAll('input[name="search-source"]').forEach((r) => r.addEventListener("change", handleSearchSourceChange));
+  $("btn-serper-key-save").addEventListener("click", handleSerperKeySave);
+  $("btn-serper-key-test").addEventListener("click", handleSerperKeyTest);
+  $("btn-serper-key-clear").addEventListener("click", handleSerperKeyClear);
+  $("btn-serper-key-show").addEventListener("click", () => {
+    const inp = $("serper-key-input");
+    inp.type = inp.type === "password" ? "text" : "password";
   });
   $("btn-admin-save-google-limit").addEventListener("click", handleAdminSaveGoogleLimit);
   $("new-template-images").addEventListener("change", renderNewTemplateImagesPreview);

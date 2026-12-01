@@ -444,6 +444,29 @@
         <ul id="templates-list" class="templates-list"></ul>
       </div>
 
+      <div class="config-section" id="search-source-section">
+        <h4><i class="fa-solid fa-magnifying-glass-location"></i> Fonte da busca</h4>
+        <p class="muted small">Escolha onde o app procura as empresas. A planilha (Exportar XLSX) sai igual nas duas.</p>
+        <div style="display:flex; gap:14px; flex-wrap:wrap; font-size:1.15rem; margin-top:6px;">
+          <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; padding:10px 18px; border:1px solid rgba(255,255,255,.15); border-radius:10px;"><input type="radio" name="search-source" value="google" id="search-source-google" style="width:20px; height:20px; min-width:0; margin:0;"> Google</label>
+          <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; padding:10px 18px; border:1px solid rgba(255,255,255,.15); border-radius:10px;"><input type="radio" name="search-source" value="serper" id="search-source-serper" style="width:20px; height:20px; min-width:0; margin:0;"> Serper</label>
+        </div>
+        <div id="serper-key-box" class="admin-card" style="margin-top:10px;">
+          <p><strong>Chave da API do Serper</strong></p>
+          <p class="muted small">Pegue em serper.dev → API Key. A chave fica guardada só neste computador (neste navegador).</p>
+          <div class="flex-row">
+            <input type="password" id="serper-key-input" placeholder="Cole aqui a chave do Serper" autocomplete="off" spellcheck="false">
+            <button type="button" id="btn-serper-key-show" class="btn-outline" title="Mostrar ou esconder"><i class="fa-solid fa-eye"></i></button>
+          </div>
+          <div class="button-group" style="margin-top:8px;">
+            <button type="button" id="btn-serper-key-save" class="btn-primary"><i class="fa-solid fa-floppy-disk"></i> Salvar</button>
+            <button type="button" id="btn-serper-key-test" class="btn-secondary"><i class="fa-solid fa-plug-circle-check"></i> Testar chave</button>
+            <button type="button" id="btn-serper-key-clear" class="btn-outline"><i class="fa-solid fa-trash-can"></i> Apagar chave</button>
+          </div>
+          <div id="serper-key-msg" class="validation-msg"></div>
+        </div>
+      </div>
+
       <div id="admin-section" class="config-section" style="display:none;">
         <h4><i class="fa-solid fa-shield-halved"></i> Administração (superusuário)</h4>
 
@@ -639,6 +662,6 @@
 <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
 <script src="firebase-config.js"></script>
-<script src="script.js?v=20261201a"></script>
+<script src="script.js?v=20261201b"></script>
 </body>
 </html>
