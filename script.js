@@ -751,17 +751,136 @@ async function handleAdminSaveGoogleLimit() {
   }
 }
 
+// ==== JUNTAR EMPRESAS REPETIDAS (inicio) ====
+// A mesma empresa é reconhecida por: telefone igual (com ou sem 55/DDD formatado),
+// OU mesmo link do Google Maps (cid), OU nome igual + endereço igual (rua + número
+// e, quando os dois têm, o mesmo CEP; o bairro é ignorado porque cada fonte escreve
+// um). Só o nome igual com endereço diferente NÃO junta (pode ser outra filial).
+function dupPhoneKey(phone) {
+  let d = String(phone || "").replace(/\D/g, "");
+  if (d.length >= 12 && d.startsWith("55")) d = d.slice(2);
+  d = d.replace(/^0+/, "");
+  return d.length >= 10 && !/^(\d)\1+$/.test(d) ? d : "";
+}
+function dupNameKey(name) {
+  return normalizeString(name).replace(/[^a-z0-9]+/g, " ").trim();
+}
+const DUP_STREET_WORDS = { rua: "r", avenida: "av", travessa: "tv", praca: "pc", alameda: "al", rodovia: "rod", estrada: "estr" };
+function dupAddrParts(address) {
+  const a = normalizeString(address);
+  if (!a || a === "null") return null;
+  const cepM = a.match(/\b(\d{5})-?(\d{3})\b/);
+  const cep = cepM ? cepM[1] + cepM[2] : "";
+  const noCep = (cepM ? a.replace(cepM[0], " ") : a).replace(/\b(brasil|brazil)\b/g, " ").replace(/^[\s,\-]+/, "");
+  // Rua + 1º número (ex.: "R. Bernardo Rossi, 291 - Bom Retiro" → "r bernardo rossi 291").
+  let m = noCep.match(/^(.*?\d+)/);
+  let street = m ? m[1] : noCep.split(/ - |,/)[0];
+  street = street.replace(/[^a-z0-9]+/g, " ").trim().split(" ").map((w) => DUP_STREET_WORDS[w] || w).join(" ");
+  if (!street || (!/\d/.test(street) && !cep)) return null; // sem número nem CEP: fraco demais
+  return { street, cep };
+}
+function dupSameAddress(a, b) {
+  const pa = dupAddrParts(a), pb = dupAddrParts(b);
+  if (!pa || !pb || pa.street !== pb.street) return false;
+  return !(pa.cep && pb.cep && pa.cep !== pb.cep);
+}
+// Índice para achar a empresa igual numa lista (carteira ou leads novos).
+function makeDupIndex(list) {
+  const byPhone = new Map(), byCid = new Map(), byName = new Map();
+  const add = (l) => {
+    const p = dupPhoneKey(l.phone);
+    if (p && !byPhone.has(p)) byPhone.set(p, l);
+    if (l.cid && !byCid.has(String(l.cid))) byCid.set(String(l.cid), l);
+    const n = dupNameKey(l.name);
+    if (n) { if (!byName.has(n)) byName.set(n, []); byName.get(n).push(l); }
+  };
+  const find = (l) => {
+    const p = dupPhoneKey(l.phone);
+    if (p && byPhone.has(p)) return byPhone.get(p);
+    if (l.cid && byCid.has(String(l.cid))) return byCid.get(String(l.cid));
+    const n = dupNameKey(l.name);
+    return (n && (byName.get(n) || []).find((o) => dupSameAddress(o.address, l.address))) || null;
+  };
+  (list || []).forEach(add);
+  return { add, find };
+}
+// Grupos de linhas que são a mesma empresa (cada grupo com 2+ linhas),
+// do mais antigo para o mais novo.
+function findDuplicateGroups(leads) {
+  const parent = leads.map((_, i) => i);
+  const root = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+  const join = (i, j) => { const a = root(i), b = root(j); if (a !== b) parent[b] = a; };
+  const firstBy = (keyFn) => {
+    const seen = new Map();
+    leads.forEach((l, i) => { const k = keyFn(l); if (!k) return; if (seen.has(k)) join(seen.get(k), i); else seen.set(k, i); });
+  };
+  firstBy((l) => dupPhoneKey(l.phone));
+  firstBy((l) => (l.cid ? String(l.cid) : ""));
+  const byName = new Map();
+  leads.forEach((l, i) => { const n = dupNameKey(l.name); if (!n) return; if (!byName.has(n)) byName.set(n, []); byName.get(n).push(i); });
+  for (const idxs of byName.values()) {
+    for (let x = 0; x < idxs.length; x++)
+      for (let y = x + 1; y < idxs.length; y++)
+        if (dupSameAddress(leads[idxs[x]].address, leads[idxs[y]].address)) join(idxs[x], idxs[y]);
+  }
+  const groups = new Map();
+  leads.forEach((l, i) => { const r = root(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(l); });
+  const ts = (l) => l.createdAt?.seconds ?? (l.createdAt instanceof Date ? l.createdAt.getTime() / 1000 : Number.MAX_SAFE_INTEGER);
+  return [...groups.values()].filter((g) => g.length > 1).map((g) => g.sort((a, b) => ts(a) - ts(b)));
+}
+const DUP_ALSO_RE = /^Também em: (.*)$/m;
+// Junta "incoming" dentro de "target" (muda o target) e devolve só os campos alterados.
+// Nicho: fica o do target (1ª vez encontrada); os outros vão para "Também em: ..." nas Observações.
+function mergeLeadInto(target, incoming) {
+  const upd = {};
+  const set = (k, v) => { target[k] = v; upd[k] = v; };
+  const empty = (v) => v === null || v === undefined || String(v).trim() === "" || String(v).trim() === "null";
+  for (const k of ["phone", "email", "website", "cid", "address", "neighborhood", "city", "state", "placeType"]) {
+    if (empty(target[k]) && !empty(incoming[k])) set(k, incoming[k]);
+  }
+  if (empty(target.rating) && !empty(incoming.rating)) {
+    set("rating", incoming.rating);
+    set("reviewCount", incoming.reviewCount || 0);
+    set("score", scoreLead(incoming.rating, incoming.reviewCount || 0));
+  } else if (!(target.reviewCount > 0) && incoming.reviewCount > 0) {
+    set("reviewCount", incoming.reviewCount);
+  }
+  if ((target.status || "Novo") === "Novo" && incoming.status && incoming.status !== "Novo") {
+    set("status", incoming.status);
+    if (incoming.lastContactAt) set("lastContactAt", incoming.lastContactAt);
+  }
+  let notes = target.notes || "";
+  const inNotes = String(incoming.notes || "").replace(DUP_ALSO_RE, "").trim();
+  if (inNotes && !notes.includes(inNotes)) notes = notes ? `${notes}\n${inNotes}` : inNotes;
+  const others = [];
+  const am = String(incoming.notes || "").match(DUP_ALSO_RE);
+  if (am) others.push(...am[1].split(",").map((s) => s.trim()));
+  if (empty(target.niche) && !empty(incoming.niche)) set("niche", incoming.niche);
+  else if (!empty(incoming.niche)) others.push(incoming.niche);
+  const cur = notes.match(DUP_ALSO_RE);
+  const also = cur ? cur[1].split(",").map((s) => s.trim()).filter(Boolean) : [];
+  for (const n of others) if (n && n !== target.niche && !also.includes(n)) also.push(n);
+  if (also.length) {
+    const line = `Também em: ${also.join(", ")}`;
+    notes = cur ? notes.replace(DUP_ALSO_RE, line) : (notes ? `${notes}\n${line}` : line);
+  }
+  if (notes !== (target.notes || "")) set("notes", notes);
+  return upd;
+}
+// ==== JUNTAR EMPRESAS REPETIDAS (fim) ====
+
 // Marca cada lead da busca: _dup = já está na carteira (cid, nome+endereço ou telefone);
 // _outCity = a cidade foi informada e o endereço não a contém. Devolve quantos cobrar.
 function classifySearchLeads(leads, city) {
   const keyOf = (l) => l.cid || `${normalizeString(l.name)}|${normalizeString(l.address)}`;
   const keys = new Set(walletLeads.map(keyOf));
   const phones = new Set(walletLeads.map((l) => cleanPhone(l.phone)).filter((p) => p && p.length >= 8));
+  const idx = makeDupIndex(walletLeads);
   const cityN = normalizeString(city || "").trim();
   let billable = 0, dupCount = 0, outCount = 0;
   for (const l of leads) {
     const p = cleanPhone(l.phone);
-    l._dup = keys.has(keyOf(l)) || (!!p && p.length >= 8 && phones.has(p));
+    l._dup = keys.has(keyOf(l)) || (!!p && p.length >= 8 && phones.has(p)) || !!idx.find(l);
     const addr = normalizeString(l.address || "");
     l._outCity = !l._dup && !!cityN && !!addr && !addr.includes(cityN);
     if (l._dup) dupCount++;
@@ -811,14 +930,32 @@ async function handleSaveLeads() {
   const existingKeys = new Set(
     walletLeads.map((l) => l.cid || `${normalizeString(l.name)}|${normalizeString(l.address)}`)
   );
-  const toSave = currentSearchLeads.filter((l) => {
-    if (l._outCity || l._dup) return false; // outra cidade ou já na carteira (inclui mesmo telefone)
+  // A mesma empresa já na carteira (telefone, Maps ou nome+endereço) não vira linha
+  // nova: o nicho novo vai para "Também em" e os campos vazios são completados.
+  const walletCopy = walletLeads.map((l) => ({ ...l }));
+  const walletIdx = makeDupIndex(walletCopy);
+  const newIdx = makeDupIndex([]);
+  const walletUpdates = new Map(); // id -> campos alterados
+  const toSave = [];
+  for (const l of currentSearchLeads) {
+    if (l._outCity) continue; // outra cidade
+    const inWallet = walletIdx.find(l);
+    if (inWallet) {
+      const upd = mergeLeadInto(inWallet, { ...l, status: "Novo", notes: "" });
+      if (Object.keys(upd).length) walletUpdates.set(inWallet.id, { ...(walletUpdates.get(inWallet.id) || {}), ...upd });
+      continue;
+    }
     const key = l.cid || `${normalizeString(l.name)}|${normalizeString(l.address)}`;
-    return !existingKeys.has(key);
-  });
+    if (existingKeys.has(key)) continue;
+    const inNew = newIdx.find(l);
+    if (inNew) { mergeLeadInto(inNew, { ...l, status: "Novo", notes: "" }); continue; }
+    const copy = { ...l };
+    newIdx.add(copy);
+    toSave.push(copy);
+  }
   const skipped = currentSearchLeads.length - toSave.length;
 
-  if (toSave.length === 0) {
+  if (toSave.length === 0 && walletUpdates.size === 0) {
     showToast("Nada novo para salvar: esses leads já estão na carteira ou são de outra cidade.", "info");
     return;
   }
@@ -828,6 +965,11 @@ async function handleSaveLeads() {
     let batch = db.batch();
     let opsInBatch = 0;
     const leadsRef = db.collection("leads");
+    for (const [id, upd] of walletUpdates) {
+      batch.update(leadsRef.doc(id), upd);
+      opsInBatch++;
+      if (opsInBatch === 450) { await batch.commit(); batch = db.batch(); opsInBatch = 0; }
+    }
     for (const lead of toSave) {
       const docRef = leadsRef.doc();
       batch.set(docRef, {
@@ -836,7 +978,7 @@ async function handleSaveLeads() {
         website: lead.website || "", rating: lead.rating ?? null, reviewCount: lead.reviewCount || 0,
         cid: lead.cid || null, niche: lead.niche || "", city: lead.city || "",
         state: lead.state || "", neighborhood: lead.neighborhood || "",
-        score: lead.score || "frio", status: "Novo", notes: "", lastContactAt: null,
+        score: lead.score || "frio", status: "Novo", notes: lead.notes || "", lastContactAt: null,
         source: lead.source || "serper",
         createdAt: firebase.firestore.FieldValue.serverTimestamp(),
       });
@@ -845,10 +987,11 @@ async function handleSaveLeads() {
     }
     if (opsInBatch > 0) await batch.commit();
 
+    const joinedTxt = walletUpdates.size ? ` ${walletUpdates.size} empresa(s) que já estavam na carteira foram completadas (nicho novo em "Também em").` : "";
     showToast(
       skipped > 0
-        ? `${toSave.length} lead(s) salvos na carteira (${skipped} já existiam ou eram de outra cidade e foram ignorados).`
-        : `${toSave.length} lead(s) salvos na carteira.`,
+        ? `${toSave.length} lead(s) salvos na carteira (${skipped} já existiam, eram repetidos ou de outra cidade).${joinedTxt}`
+        : `${toSave.length} lead(s) salvos na carteira.${joinedTxt}`,
       "success"
     );
   } catch (err) {
@@ -949,6 +1092,12 @@ async function handleImportXlsxFile(file) {
       walletLeads.map((l) => l.cid || `${normalizeString(l.name)}|${normalizeString(l.address)}`)
     );
     const seenInThisFile = new Set();
+    // Mesma empresa (telefone, Maps ou nome+endereço) já na carteira ou mais acima
+    // na planilha: junta numa linha só em vez de criar outra.
+    const walletIdx = makeDupIndex(walletLeads.map((l) => ({ ...l })));
+    const fileIdx = makeDupIndex([]);
+    const walletUpdates = new Map();
+    const toCreate = [];
 
     let imported = 0;
     let skippedDuplicate = 0;
@@ -964,16 +1113,9 @@ async function handleImportXlsxFile(file) {
 
       if (!name) { skippedInvalid++; continue; }
 
-      const key = `${normalizeString(name)}|${normalizeString(address)}`;
-      if (existingKeys.has(key) || seenInThisFile.has(key)) { skippedDuplicate++; continue; }
-      seenInThisFile.add(key);
-
       const rating = parseXlsxNumber(mapped.rating);
       const reviewCount = parseXlsxNumber(mapped.reviewCount) || 0;
-
-      const docRef = leadsRef.doc();
-      batch.set(docRef, {
-        ownerUid: currentUser.uid,
+      const row = {
         name, address,
         phone: String(mapped.phone || "").trim(),
         email: String(mapped.email || "").trim(),
@@ -987,6 +1129,34 @@ async function handleImportXlsxFile(file) {
         placeType: String(mapped.placeType || "").trim(),
         score: scoreLead(rating, reviewCount),
         status: "Novo", notes: "", lastContactAt: null,
+      };
+
+      const inWallet = walletIdx.find(row);
+      if (inWallet) {
+        const upd = mergeLeadInto(inWallet, row);
+        if (Object.keys(upd).length) walletUpdates.set(inWallet.id, { ...(walletUpdates.get(inWallet.id) || {}), ...upd });
+        skippedDuplicate++;
+        continue;
+      }
+      const key = `${normalizeString(name)}|${normalizeString(address)}`;
+      if (existingKeys.has(key) || seenInThisFile.has(key)) { skippedDuplicate++; continue; }
+      const inFile = fileIdx.find(row);
+      if (inFile) { mergeLeadInto(inFile, row); skippedDuplicate++; continue; }
+      seenInThisFile.add(key);
+      fileIdx.add(row);
+      toCreate.push(row);
+    }
+
+    for (const [id, upd] of walletUpdates) {
+      batch.update(leadsRef.doc(id), upd);
+      opsInBatch++;
+      if (opsInBatch === 450) { await batch.commit(); batch = db.batch(); opsInBatch = 0; }
+    }
+    for (const row of toCreate) {
+      const docRef = leadsRef.doc();
+      batch.set(docRef, {
+        ownerUid: currentUser.uid,
+        ...row,
         source: "xlsx_import",
         createdAt: firebase.firestore.FieldValue.serverTimestamp(),
       });
@@ -1003,9 +1173,12 @@ async function handleImportXlsxFile(file) {
       targetEmail: currentUserProfile?.email,
       amount: imported,
       balanceAfter: null,
-      details: { fileName: file.name, imported, skippedDuplicate, skippedInvalid },
+      details: { fileName: file.name, imported, skippedDuplicate, skippedInvalid, mergedIntoWallet: walletUpdates.size },
     });
 
+    if (walletUpdates.size > 0) {
+      showToast(`${walletUpdates.size} empresa(s) que já estavam na carteira foram completadas com dados da planilha (outros nichos em "Também em").`, "info");
+    }
     if (imported === 0) {
       showToast(
         skippedInvalid > 0 && skippedDuplicate === 0
@@ -2415,67 +2588,50 @@ async function deduplicateLeadsByPhone() {
   try {
     if (!currentUser) throw new Error("Usuario nao autenticado.");
 
-    // Agrupa leads por telefone normalizado
-    const phoneMap = new Map();
-    for (const lead of walletLeads) {
-      const phone = cleanPhone(lead.phone);
-      if (!phone) continue;
-      if (!phoneMap.has(phone)) {
-        phoneMap.set(phone, []);
-      }
-      phoneMap.get(phone).push(lead);
-    }
-
-    // Identifica duplicatas (mantém o mais antigo, deleta os demais)
-    const toDelete = [];
-    for (const [phone, group] of phoneMap.entries()) {
-      if (group.length <= 1) continue;
-      // Ordena por data de criacao (mais antigo primeiro)
-      group.sort((a, b) => {
-        const ta = a.createdAt?.seconds ?? 0;
-        const tb = b.createdAt?.seconds ?? 0;
-        return ta - tb;
-      });
-      // Mantém o primeiro, deleta os demais
-      for (let i = 1; i < group.length; i++) {
-        toDelete.push(group[i].id);
-      }
-    }
-
-    if (toDelete.length === 0) {
-      showToast("Nenhuma duplicata encontrada!", "success");
+    // Junta a mesma empresa repetida (telefone, Maps ou nome+endereço) numa linha só:
+    // fica a mais antiga (nicho da 1ª vez), os campos vazios são completados e os
+    // outros nichos vão para "Também em: ..." nas Observações.
+    const groups = findDuplicateGroups(walletLeads.map((l) => ({ ...l })));
+    if (groups.length === 0) {
+      showToast("Nenhuma empresa repetida na carteira.", "success");
       return;
     }
-
+    const total = walletLeads.length;
+    const toDelete = groups.reduce((s, g) => s + g.length - 1, 0);
+    const exemplos = groups.slice(0, 3).map((g) => `"${g[0].name}" (${[...new Set(g.map((l) => l.niche || "sem nicho"))].join(" + ")})`).join("; ");
     const ok = await confirmDialog(
-      "Remover duplicatas",
-      `Encontrados ${toDelete.length} lead(s) duplicados por telefone. Deseja removê-los? (O mais antigo de cada grupo sera mantido.)`
+      "Juntar empresas repetidas",
+      `Encontrei ${groups.length} empresa(s) repetida(s), somando ${groups.length + toDelete} linhas. ` +
+      `Cada uma vai virar uma linha só: ${toDelete} linha(s) serão juntadas e a carteira passa de ${total} para ${total - toDelete} linhas. ` +
+      `Exemplos: ${exemplos}. Não tem como desfazer. Continuar?`
     );
     if (!ok) return;
 
-    // Deleta em lotes de 450
     const leadsRef = db.collection("leads");
     let batch = db.batch();
     let ops = 0;
-    for (const id of toDelete) {
-      batch.delete(leadsRef.doc(id));
-      ops++;
-      if (ops === 450) { await batch.commit(); batch = db.batch(); ops = 0; }
+    for (const g of groups) {
+      const keeper = g[0];
+      const upd = {};
+      for (const other of g.slice(1)) Object.assign(upd, mergeLeadInto(keeper, other));
+      if (Object.keys(upd).length) { batch.update(leadsRef.doc(keeper.id), upd); ops++; }
+      for (const other of g.slice(1)) { batch.delete(leadsRef.doc(other.id)); ops++; }
+      if (ops >= 440) { await batch.commit(); batch = db.batch(); ops = 0; }
     }
     if (ops > 0) await batch.commit();
 
-    showToast(`${toDelete.length} duplicata(s) removida(s) com sucesso!`, "success");
+    showToast(`${groups.length} empresa(s) juntada(s). Sobraram ${total - toDelete} linhas na carteira.`, "success");
     writeAuditLog({
       action: "dedup_leads",
       performedByEmail: currentUserProfile?.email,
       targetUid: currentUser.uid,
       targetEmail: currentUserProfile?.email,
-      amount: toDelete.length,
+      amount: toDelete,
       balanceAfter: null,
-      details: { removed: toDelete.length },
+      details: { companies: groups.length, removed: toDelete, before: total, after: total - toDelete },
     });
   } catch (err) {
-    showToast("Erro ao remover duplicatas: " + translateFirebaseError(err), "error");
+    showToast("Erro ao juntar repetidas: " + translateFirebaseError(err), "error");
   } finally {
     setButtonLoading(btn, false);
   }
