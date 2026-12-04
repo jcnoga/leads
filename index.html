@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-<link rel="stylesheet" href="style.css?v=20261128a">
+<link rel="stylesheet" href="style.css?v=20261204a">
 </head>
 <body>
 
@@ -522,6 +522,15 @@
     </div>
   </div>
 
+  <!-- ============ MODAL EDITAR MODELO (abre por cima das Configurações) ============ -->
+  <div id="template-edit-modal" class="modal modal-over hidden">
+    <div class="modal-content tpl-edit-modal-content">
+      <span class="close-modal-tpl" title="Fechar sem salvar">&times;</span>
+      <h3><i class="fa-solid fa-pen"></i> Editar modelo</h3>
+      <div id="template-edit-body"></div>
+    </div>
+  </div>
+
   <!-- ====================== MODAL DETALHES DO LEAD ====================== -->
   <div id="lead-details-modal" class="modal hidden">
     <div class="modal-content">
@@ -662,6 +671,6 @@
 <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
 <script src="firebase-config.js"></script>
-<script src="script.js?v=20261201c"></script>
+<script src="script.js?v=20261204a"></script>
 </body>
 </html>

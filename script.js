@@ -2007,11 +2007,96 @@ function renderMessagesView() {
 let editingTemplateId = null;
 let editingDraft = null;
 
+const templateEditModal = $("template-edit-modal");
+const templateEditBody = $("template-edit-body");
+
 function captureEditingDraft() {
   if (!editingTemplateId) return;
-  const nameEl = templatesList.querySelector("[data-edit-name]");
-  const contentEl = templatesList.querySelector("[data-edit-content]");
+  const nameEl = templateEditBody.querySelector("[data-edit-name]");
+  const contentEl = templateEditBody.querySelector("[data-edit-content]");
   if (nameEl && contentEl) editingDraft = { name: nameEl.value, content: contentEl.value };
+}
+
+function openTemplateEdit(tplId) {
+  editingTemplateId = tplId;
+  editingDraft = null;
+  templateEditBody.innerHTML = "";
+  renderTemplatesList();
+  openModal(templateEditModal);
+  const nameEl = templateEditBody.querySelector("[data-edit-name]");
+  if (nameEl) nameEl.focus();
+}
+
+function closeTemplateEdit() {
+  editingTemplateId = null;
+  editingDraft = null;
+  templateEditBody.innerHTML = "";
+  closeModal(templateEditModal);
+  renderTemplatesList();
+}
+
+// Miniaturas das imagens do modelo; na edição ganham o × e o "+ Imagem".
+function templateThumbsHtml(tpl, editing) {
+  const ids = tpl.imageIds || [];
+  return `
+        <div class="tpl-thumbs">
+          ${ids.map((imgId) => `
+            <div class="tpl-thumb" data-thumb="${escapeHtml(imgId)}">
+              ${editing ? `<button type="button" class="tpl-thumb-del" title="Remover imagem" data-del-img="${escapeHtml(imgId)}" data-tpl="${escapeHtml(tpl.id)}">&times;</button>` : ""}
+            </div>`).join("")}
+          ${editing && ids.length < MAX_TEMPLATE_IMAGES ? `
+            <label class="tpl-add-img" title="Adicionar imagem">
+              <span><i class="fa-regular fa-image"></i><br>+ Imagem</span>
+              <input type="file" accept="image/*" multiple data-add-img="${escapeHtml(tpl.id)}">
+            </label>` : ""}
+        </div>`;
+}
+
+function loadThumbs(root) {
+  root.querySelectorAll("[data-thumb]").forEach(async (el) => {
+    const url = await getTemplateImage(el.dataset.thumb);
+    if (url && !el.querySelector("img")) el.insertAdjacentHTML("afterbegin", `<img src="${url}" alt="">`);
+  });
+}
+
+// Formulário de edição na janela sobreposta (redesenhado a cada mudança
+// no perfil, mantendo o rascunho do texto já digitado).
+function renderTemplateEditModal(templates) {
+  const tpl = templates.find((t) => t.id === editingTemplateId);
+  if (!tpl) {
+    if (!templateEditModal.classList.contains("hidden")) closeModal(templateEditModal);
+    templateEditBody.innerHTML = "";
+    return;
+  }
+  const name = editingDraft ? editingDraft.name : tpl.name;
+  const content = editingDraft ? editingDraft.content : tpl.content;
+  templateEditBody.innerHTML = `
+      <div class="tpl-edit">
+        <label class="tpl-edit-label">Título</label>
+        <input type="text" data-edit-name value="${escapeHtml(name)}" class="template-name-input">
+        <label class="tpl-edit-label">Texto <span class="muted small">— variáveis: {nome} ou {empresa}, {nicho}, {cidade}, {bairro}</span></label>
+        <textarea data-edit-content rows="12">${escapeHtml(content)}</textarea>
+        <label class="tpl-edit-label">Imagens <span class="muted small">— até ${MAX_TEMPLATE_IMAGES}; o × remove na hora</span></label>
+        ${templateThumbsHtml(tpl, true)}
+        <div class="tpl-edit-actions">
+          <button type="button" class="btn-primary" data-save-edit="${escapeHtml(tpl.id)}"><i class="fa-solid fa-check"></i> Salvar alterações</button>
+          <button type="button" class="btn-outline" data-cancel-edit>Cancelar</button>
+        </div>
+      </div>`;
+  templateEditBody.querySelector("[data-cancel-edit]").addEventListener("click", closeTemplateEdit);
+  templateEditBody.querySelector("[data-save-edit]").addEventListener("click", (e) =>
+    saveTemplateEdit(tpl.id, e.currentTarget));
+  templateEditBody.querySelectorAll("[data-del-img]").forEach((b) => {
+    b.addEventListener("click", () => removeTemplateImage(b.dataset.tpl, b.dataset.delImg));
+  });
+  templateEditBody.querySelectorAll("[data-add-img]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files || []);
+      input.value = "";
+      if (files.length) addImagesToTemplate(input.dataset.addImg, files);
+    });
+  });
+  loadThumbs(templateEditBody);
 }
 
 // Modelos em ordem alfabética pelo título (Pet-02 antes de Pet-10; ignora maiúsculas e acentos).
@@ -2031,45 +2116,12 @@ function renderTemplatesList() {
   templatesList.innerHTML = templates.map((tpl) => {
     const ids = tpl.imageIds || [];
     const editing = tpl.id === editingTemplateId;
-    const thumbs = `
-        <div class="tpl-thumbs">
-          ${ids.map((imgId) => `
-            <div class="tpl-thumb" data-thumb="${escapeHtml(imgId)}">
-              ${editing ? `<button type="button" class="tpl-thumb-del" title="Remover imagem" data-del-img="${escapeHtml(imgId)}" data-tpl="${escapeHtml(tpl.id)}">&times;</button>` : ""}
-            </div>`).join("")}
-          ${editing && ids.length < MAX_TEMPLATE_IMAGES ? `
-            <label class="tpl-add-img" title="Adicionar imagem">
-              <span><i class="fa-regular fa-image"></i><br>+ Imagem</span>
-              <input type="file" accept="image/*" multiple data-add-img="${escapeHtml(tpl.id)}">
-            </label>` : ""}
-        </div>`;
-
-    if (editing) {
-      const name = editingDraft ? editingDraft.name : tpl.name;
-      const content = editingDraft ? editingDraft.content : tpl.content;
-      return `
-    <li class="template-item editing">
-      <div class="tpl-edit">
-        <label class="tpl-edit-label">Título</label>
-        <input type="text" data-edit-name value="${escapeHtml(name)}" class="template-name-input">
-        <label class="tpl-edit-label">Texto <span class="muted small">— variáveis: {nome} ou {empresa}, {nicho}, {cidade}, {bairro}</span></label>
-        <textarea data-edit-content rows="7">${escapeHtml(content)}</textarea>
-        <label class="tpl-edit-label">Imagens <span class="muted small">— até ${MAX_TEMPLATE_IMAGES}; o × remove na hora</span></label>
-        ${thumbs}
-        <div class="tpl-edit-actions">
-          <button type="button" class="btn-primary" data-save-edit="${escapeHtml(tpl.id)}"><i class="fa-solid fa-check"></i> Salvar alterações</button>
-          <button type="button" class="btn-outline" data-cancel-edit>Cancelar</button>
-        </div>
-      </div>
-    </li>`;
-    }
-
     return `
-    <li class="template-item">
+    <li class="template-item${editing ? " is-editing" : ""}">
       <div>
         <div class="template-item-name">${escapeHtml(tpl.name)}</div>
         <div class="template-item-preview">${escapeHtml(tpl.content)}</div>
-        ${ids.length ? thumbs : ""}
+        ${ids.length ? templateThumbsHtml(tpl, false) : ""}
       </div>
       <div class="template-actions">
         <button data-edit-template="${escapeHtml(tpl.id)}"><i class="fa-solid fa-pen"></i> Editar</button>
@@ -2079,44 +2131,13 @@ function renderTemplatesList() {
   }).join("");
 
   templatesList.querySelectorAll("[data-edit-template]").forEach((b) => {
-    b.addEventListener("click", () => {
-      editingTemplateId = b.dataset.editTemplate;
-      editingDraft = null;
-      renderTemplatesList();
-      const nameEl = templatesList.querySelector("[data-edit-name]");
-      if (nameEl) {
-        nameEl.closest(".template-item").scrollIntoView({ block: "nearest", behavior: "smooth" });
-        nameEl.focus();
-      }
-    });
-  });
-  templatesList.querySelectorAll("[data-cancel-edit]").forEach((b) => {
-    b.addEventListener("click", () => {
-      editingTemplateId = null;
-      editingDraft = null;
-      renderTemplatesList();
-    });
-  });
-  templatesList.querySelectorAll("[data-save-edit]").forEach((b) => {
-    b.addEventListener("click", () => saveTemplateEdit(b.dataset.saveEdit, b));
+    b.addEventListener("click", () => openTemplateEdit(b.dataset.editTemplate));
   });
   templatesList.querySelectorAll("[data-del-template]").forEach((b) => {
     b.addEventListener("click", () => deleteTemplate(b.dataset.delTemplate));
   });
-  templatesList.querySelectorAll("[data-del-img]").forEach((b) => {
-    b.addEventListener("click", () => removeTemplateImage(b.dataset.tpl, b.dataset.delImg));
-  });
-  templatesList.querySelectorAll("[data-add-img]").forEach((input) => {
-    input.addEventListener("change", () => {
-      const files = Array.from(input.files || []);
-      input.value = "";
-      if (files.length) addImagesToTemplate(input.dataset.addImg, files);
-    });
-  });
-  templatesList.querySelectorAll("[data-thumb]").forEach(async (el) => {
-    const url = await getTemplateImage(el.dataset.thumb);
-    if (url) el.insertAdjacentHTML("afterbegin", `<img src="${url}" alt="">`);
-  });
+  loadThumbs(templatesList);
+  renderTemplateEditModal(templates);
 }
 
 // Prévia das imagens escolhidas no formulário de novo modelo.
@@ -2156,8 +2177,8 @@ async function addTemplate(name, content, files = []) {
 }
 
 async function saveTemplateEdit(tplId, btn) {
-  const name = (templatesList.querySelector("[data-edit-name]")?.value || "").trim();
-  const content = (templatesList.querySelector("[data-edit-content]")?.value || "").trim();
+  const name = (templateEditBody.querySelector("[data-edit-name]")?.value || "").trim();
+  const content = (templateEditBody.querySelector("[data-edit-content]")?.value || "").trim();
   if (!name || !content) {
     showToast("Preencha o título e o texto do modelo.", "error");
     return;
@@ -2170,12 +2191,14 @@ async function saveTemplateEdit(tplId, btn) {
     // mostra o modelo atualizado em modo leitura.
     editingTemplateId = null;
     editingDraft = null;
+    closeModal(templateEditModal);
     await db.collection("users").doc(currentUser.uid).update({ templates: newTemplates });
     showToast("Modelo atualizado.", "success");
   } catch (err) {
     editingTemplateId = tplId;
     editingDraft = { name, content };
     btn.disabled = false;
+    openModal(templateEditModal);
     showToast("Erro ao salvar o modelo: " + translateFirebaseError(err), "error");
   }
   renderTemplatesList();
@@ -2693,8 +2716,14 @@ async function deduplicateLeadsByPhone() {
   bindModalDismiss($("lead-details-modal"), [".close-modal-details"]);
   bindModalDismiss($("message-modal"), [".close-modal-msg"]);
 
+  // A janela de editar modelo fecha só pelo × ou Cancelar (clique fora não
+  // perde o texto digitado); o Esc fecha só ela, não as Configurações atrás.
+  document.querySelector(".close-modal-tpl").addEventListener("click", closeTemplateEdit);
+
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") document.querySelectorAll(".modal:not(.hidden)").forEach((m) => closeModal(m));
+    if (e.key !== "Escape") return;
+    if (!templateEditModal.classList.contains("hidden")) { closeTemplateEdit(); return; }
+    document.querySelectorAll(".modal:not(.hidden)").forEach((m) => closeModal(m));
   });
 }
 
