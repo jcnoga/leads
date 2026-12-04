@@ -629,7 +629,7 @@ async function handleSearchSubmit(e) {
     // firestore.rules (um usuário comum só pode DIMINUIR o próprio saldo,
     // nunca abaixo de zero — ver regra de users/{uid}).
     // Cobra só as empresas NOVAS (fora da carteira) e da cidade pedida.
-    const { billable, dupCount, outCount } = classifySearchLeads(leads, city);
+    const { billable, dupCount, outCount, noAddrCount } = classifySearchLeads(leads, city);
     renderSearchResults(leads);
     const userRef = db.collection("users").doc(currentUser.uid);
     const newBalance = await db.runTransaction(async (tx) => {
@@ -649,17 +649,18 @@ async function handleSearchSubmit(e) {
       targetEmail: currentUserProfile?.email,
       amount: -consumed,
       balanceAfter: newBalance,
-      details: { niche, city, state, neighborhood, returned: leads.length, billable, alreadyInWallet: dupCount, otherCity: outCount },
+      details: { niche, city, state, neighborhood, returned: leads.length, billable, alreadyInWallet: dupCount, otherCity: outCount, noAddress: noAddrCount },
     });
 
     const debugLine = debug
-      ? `<br><span class="muted small">Diagnóstico: ${debug.pagesQueried} página(s) consultada(s) ${debug.provider === "google" ? "no Google" : "na Serper"}, ${debug.rawResultsTotal} resultado(s) brutos, última página trouxe ${debug.lastPageSize}. Query: "${escapeHtml(debug.query)}" · Local: "${escapeHtml(debug.location)}"</span>`
+      ? `<br><span class="muted small">Diagnóstico: ${debug.pagesQueried} página(s) consultada(s) ${debug.provider === "google" ? "no Google" : "na Serper"}, ${debug.rawResultsTotal} resultado(s) brutos, última página trouxe ${debug.lastPageSize}. Query: "${escapeHtml(debug.query)}"${debug.location ? ` · Local: "${escapeHtml(debug.location)}"` : ""}</span>`
       : "";
     apiStatusBox.className = "info-box success";
     const freeParts = [];
     if (dupCount) freeParts.push(`${dupCount} já na carteira`);
     if (outCount) freeParts.push(`${outCount} de outra cidade`);
-    const freeTxt = freeParts.length ? ` Sem cobrança: ${freeParts.join(" e ")}.` : "";
+    if (noAddrCount) freeParts.push(`${noAddrCount} sem endereço`);
+    const freeTxt = freeParts.length ? ` Sem cobrança: ${freeParts.join(", ")}.` : "";
     apiStatusBox.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${leads.length} lead(s) encontrados, ${billable} novo(s) da cidade.${freeTxt} Créditos consumidos: ${consumed}. Saldo atual: ${newBalance}.${debugLine}`;
     apiStatusBox.classList.remove("hidden");
   } catch (err) {
@@ -870,24 +871,27 @@ function mergeLeadInto(target, incoming) {
 // ==== JUNTAR EMPRESAS REPETIDAS (fim) ====
 
 // Marca cada lead da busca: _dup = já está na carteira (cid, nome+endereço ou telefone);
-// _outCity = a cidade foi informada e o endereço não a contém. Devolve quantos cobrar.
+// _outCity = a cidade foi informada e o endereço não a contém;
+// _noAddr = veio sem endereço (não dá para saber se é da cidade) → grátis. Devolve quantos cobrar.
 function classifySearchLeads(leads, city) {
   const keyOf = (l) => l.cid || `${normalizeString(l.name)}|${normalizeString(l.address)}`;
   const keys = new Set(walletLeads.map(keyOf));
   const phones = new Set(walletLeads.map((l) => cleanPhone(l.phone)).filter((p) => p && p.length >= 8));
   const idx = makeDupIndex(walletLeads);
   const cityN = normalizeString(city || "").trim();
-  let billable = 0, dupCount = 0, outCount = 0;
+  let billable = 0, dupCount = 0, outCount = 0, noAddrCount = 0;
   for (const l of leads) {
     const p = cleanPhone(l.phone);
     l._dup = keys.has(keyOf(l)) || (!!p && p.length >= 8 && phones.has(p)) || !!idx.find(l);
-    const addr = normalizeString(l.address || "");
+    const addr = normalizeString(l.address || "").trim();
     l._outCity = !l._dup && !!cityN && !!addr && !addr.includes(cityN);
+    l._noAddr = !l._dup && !l._outCity && !!cityN && !addr;
     if (l._dup) dupCount++;
     else if (l._outCity) outCount++;
+    else if (l._noAddr) noAddrCount++;
     else billable++;
   }
-  return { billable, dupCount, outCount };
+  return { billable, dupCount, outCount, noAddrCount };
 }
 
 function renderSearchResults(leads) {
@@ -902,7 +906,7 @@ function renderSearchResults(leads) {
     const phone = cleanPhone(lead.phone);
     return `
       <tr>
-        <td><span class="lead-name">${escapeHtml(lead.name)}</span><div class="lead-meta">${escapeHtml(lead.niche || "")}${lead._dup ? " · <b>já na carteira (grátis)</b>" : lead._outCity ? " · <b>outra cidade (grátis)</b>" : ""}</div></td>
+        <td><span class="lead-name">${escapeHtml(lead.name)}</span><div class="lead-meta">${escapeHtml(lead.niche || "")}${lead._dup ? " · <b>já na carteira (grátis)</b>" : lead._outCity ? " · <b>outra cidade (grátis)</b>" : lead._noAddr ? " · <b>endereço não informado — conferir (grátis)</b>" : ""}</div></td>
         <td><span class="score-pill score-${lead.score}">${sc.emoji} ${sc.label}</span></td>
         <td>${escapeHtml(ratingTxt)}</td>
         <td class="lead-meta">${escapeHtml(lead.address || "")}</td>
