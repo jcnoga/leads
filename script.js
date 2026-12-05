@@ -1385,11 +1385,182 @@ function goHome() {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+// ============================== SUPER PROCURA ==============================
+// 05/12/2026 (como a do Rede Conecta): uma caixa só no alto da tela acha o lead
+// digitando qualquer pedaço — nome, telefone, nicho, bairro, endereço, cidade,
+// UF, e-mail, site, status ou observações —, sem ligar para acento nem
+// maiúscula. Várias palavras = todas precisam aparecer ("barbearia abadia").
+// Número com 3+ dígitos procura também no telefone sem pontuação
+// ("99123" acha "(34) 99123-4567"). Tudo sobre os leads já carregados.
+const spCache = new WeakMap();
+function spTexto(lead) {
+  let c = spCache.get(lead);
+  if (!c) {
+    const campos = [lead.name, lead.niche, lead.neighborhood, lead.address, lead.city, lead.state,
+      lead.phone, lead.email, lead.website, lead.status, lead.notes];
+    c = { txt: normalizeString(campos.filter(Boolean).join(" | ")), dig: String(lead.phone || "").replace(/\D/g, ""),
+      nome: normalizeString(lead.name) };
+    spCache.set(lead, c);
+  }
+  return c;
+}
+function spPalavras(q) {
+  return normalizeString(q).split(/\s+/).filter(Boolean).map((p) => {
+    let d = p.replace(/\D/g, "");
+    if (d.length >= 12 && d.startsWith("55")) d = d.slice(2); // +55 do Brasil
+    return { p, d: d.length >= 3 ? d : "" };
+  });
+}
+function spCombina(lead, palavras) {
+  const c = spTexto(lead);
+  return palavras.every(({ p, d }) => c.txt.includes(p) || (d && c.dig.includes(d)));
+}
+// Todos os leads que batem, os de nome parecido primeiro.
+function superProcurar(q) {
+  const palavras = spPalavras(q);
+  if (!palavras.length) return [];
+  const qn = normalizeString(q).trim();
+  const peso = (l) => { const n = spTexto(l).nome; return n.startsWith(qn) ? 0 : n.includes(qn) ? 1 : 2; };
+  return walletLeads.filter((l) => spCombina(l, palavras))
+    .map((l) => ({ l, w: peso(l) }))
+    .sort((a, b) => a.w - b.w || String(a.l.name || "").localeCompare(String(b.l.name || ""), "pt-BR", { numeric: true }))
+    .map((x) => x.l);
+}
+
+const SP_TELAS = [
+  { titulo: "Painel", chaves: "painel inicio graficos resumo", ir: () => showView("dashboard") },
+  { titulo: "Prospecção (nova busca no Google)", chaves: "prospeccao nova busca buscar google raspar", ir: () => { showView("leads"); $("niche").focus(); } },
+  { titulo: "Minha carteira de leads", chaves: "carteira leads lista kanban", ir: () => spIrParaCarteira("") },
+  { titulo: "Mensagens (histórico de envios)", chaves: "mensagens envios historico whatsapp", ir: () => showView("messages") },
+  { titulo: "Configurações e modelos de mensagem", chaves: "configuracoes modelos mensagem chave serper fonte", ir: () => $("btn-config").click() },
+  { titulo: "Gerenciar nichos", chaves: "gerenciar nichos renomear unificar", ir: () => { showView("leads"); openNichesModal(); } },
+  { titulo: "Juntar repetidas", chaves: "juntar repetidas duplicadas duplicatas", ir: () => { showView("leads"); $("btn-dedup-leads").click(); } },
+  { titulo: "Importar XLSX", chaves: "importar xlsx planilha excel", ir: () => { showView("leads"); $("btn-import-xlsx").click(); } },
+  { titulo: "Exportar XLSX", chaves: "exportar xlsx planilha excel baixar", ir: () => { showView("leads"); $("btn-export-wallet-xlsx").click(); } },
+];
+const SP_MAX = 8;
+let spLinhas = [];
+let spAtivo = 0;
+
+// Abre a carteira só com o que foi procurado (zera os outros filtros para não esconder nada).
+function spIrParaCarteira(q) {
+  Object.assign(filters, { text: q, neighborhood: "", status: "", score: "", niche: "", minRating: 0 });
+  $("filter-text").value = q;
+  $("filter-neighborhood").value = "";
+  ["filter-status", "filter-score", "filter-niche"].forEach((id) => { $(id).value = ""; });
+  $("filter-min-rating").value = "0";
+  currentPage = 1;
+  showView("leads");
+  if (walletView !== "list") setWalletView("list"); else applyWalletFiltersAndRender();
+  const alvo = $("filter-text").closest(".panel");
+  if (alvo) alvo.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function spFechar() {
+  $("sp-resultados").classList.add("hidden");
+}
+
+function spRender() {
+  const q = $("sp-input").value;
+  const box = $("sp-resultados");
+  $("sp-limpar").classList.toggle("hidden", !q);
+  const t = normalizeString(q).trim();
+  if (!t) { spLinhas = []; spFechar(); return; }
+
+  const achados = superProcurar(q);
+  const telas = t.length >= 2 ? SP_TELAS.filter((x) => normalizeString(x.titulo).includes(t) || x.chaves.includes(t)).slice(0, 3) : [];
+  spLinhas = [];
+  let html = "";
+
+  if (achados.length) {
+    html += `<div class="sp-grupo">${achados.length === 1 ? "1 lead encontrado" : `${achados.length.toLocaleString("pt-BR")} leads encontrados`}</div>`;
+    achados.slice(0, SP_MAX).forEach((l) => {
+      const i = spLinhas.push({ ir: () => openEditLeadModal(l.id) }) - 1;
+      const local = [l.neighborhood, l.city && l.state ? `${l.city}/${l.state}` : l.city].filter(Boolean).join(" · ");
+      const sub = [l.niche, local, l.phone].filter(Boolean).map(escapeHtml).join(" · ");
+      html += `<button type="button" class="sp-item" role="option" data-i="${i}">
+        <span class="sp-nome">${escapeHtml(l.name || "(sem nome)")}
+          <span class="badge ${statusToClass(l.status)}"><span class="badge-dot"></span>${escapeHtml(l.status || "Novo")}</span></span>
+        <span class="sp-sub">${sub || escapeHtml(l.address || "")}</span>
+      </button>`;
+    });
+    const i = spLinhas.push({ ir: () => spIrParaCarteira(q.trim()) }) - 1;
+    html += `<button type="button" class="sp-item sp-todos" role="option" data-i="${i}">
+      <i class="fa-solid fa-list"></i> ${achados.length > SP_MAX ? `Ver os ${achados.length.toLocaleString("pt-BR")} na carteira` : "Ver na carteira"} (e exportar, mandar mensagem…)
+    </button>`;
+  }
+  if (telas.length) {
+    html += `<div class="sp-grupo">Telas</div>`;
+    telas.forEach((x) => {
+      const i = spLinhas.push({ ir: x.ir }) - 1;
+      html += `<button type="button" class="sp-item" role="option" data-i="${i}"><span class="sp-nome"><i class="fa-solid fa-arrow-right"></i> ${escapeHtml(x.titulo)}</span></button>`;
+    });
+  }
+  if (!spLinhas.length) {
+    html = `<div class="sp-vazio">${walletLeads.length ? `Nenhum lead com "${escapeHtml(q.trim())}" na carteira.` : "Sua carteira ainda está vazia."}</div>`;
+  }
+
+  box.innerHTML = html;
+  box.classList.remove("hidden");
+  spAtivo = 0;
+  spMarcar();
+}
+
+function spMarcar() {
+  $("sp-resultados").querySelectorAll(".sp-item").forEach((b) => {
+    const meu = Number(b.dataset.i) === spAtivo;
+    b.classList.toggle("ativo", meu);
+    b.setAttribute("aria-selected", meu ? "true" : "false");
+    if (meu) b.scrollIntoView({ block: "nearest" });
+  });
+}
+
+function spEscolher(i) {
+  const linha = spLinhas[i];
+  if (!linha) return;
+  spFechar();
+  $("sp-input").blur();
+  linha.ir();
+}
+
+function setupSuperProcura() {
+  const inp = $("sp-input");
+  const box = $("sp-resultados");
+  inp.addEventListener("input", spRender);
+  inp.addEventListener("focus", () => { if (inp.value.trim()) spRender(); });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); spAtivo = Math.min(spAtivo + 1, spLinhas.length - 1); spMarcar(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); spAtivo = Math.max(spAtivo - 1, 0); spMarcar(); }
+    else if (e.key === "Enter") { e.preventDefault(); spEscolher(spAtivo); }
+    else if (e.key === "Escape") { e.stopPropagation(); spFechar(); inp.blur(); }
+  });
+  box.addEventListener("mousedown", (e) => e.preventDefault()); // não perde o foco antes do clique
+  box.addEventListener("click", (e) => {
+    const b = e.target.closest(".sp-item");
+    if (b) spEscolher(Number(b.dataset.i));
+  });
+  box.addEventListener("mousemove", (e) => {
+    const b = e.target.closest(".sp-item");
+    if (b && Number(b.dataset.i) !== spAtivo) { spAtivo = Number(b.dataset.i); spMarcar(); }
+  });
+  $("sp-limpar").addEventListener("click", () => { inp.value = ""; spRender(); inp.focus(); });
+  inp.addEventListener("blur", () => setTimeout(spFechar, 150));
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !appShell.classList.contains("hidden")) {
+      e.preventDefault();
+      inp.focus();
+      inp.select();
+      inp.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  });
+}
+
 function getFilteredWallet() {
   let list = [...walletLeads];
   if (filters.text) {
-    const q = normalizeString(filters.text);
-    list = list.filter((l) => normalizeString(l.name).includes(q) || normalizeString(l.address).includes(q));
+    // Mesmo jeito da Super procura: qualquer pedaço, sem acento, telefone por dígitos.
+    const palavras = spPalavras(filters.text);
+    if (palavras.length) list = list.filter((l) => spCombina(l, palavras));
   }
   if (filters.neighborhood) {
     const q = normalizeString(filters.neighborhood);
@@ -2582,6 +2753,8 @@ function setupEventListeners() {
   $("btn-goto-search").addEventListener("click", () => showView("leads"));
   $("btn-brand-home").addEventListener("click", goHome);
   $("btn-brand-home").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goHome(); } });
+
+  setupSuperProcura();
 
   $("btn-manage-niches").addEventListener("click", openNichesModal);
   $("btn-niche-rename").addEventListener("click", handleNicheRename);
